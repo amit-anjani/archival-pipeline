@@ -25,6 +25,30 @@ services:
       timeout: 10s
       retries: 20
 
+  # Source database. On first start (empty volume) it creates the archival schema and
+  # seeds SEED_ROWS dummy rows (default 500,000). To re-seed: docker compose down -v
+  postgres:
+    image: postgres:18
+    container_name: postgres-db
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: mydb
+      SEED_ROWS: ${SEED_ROWS:-500000}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/initdb-seed.sh:/docker-entrypoint-initdb.d/02-seed.sh:ro
+      - ./db/seed.sql:/seed/seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d mydb"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
   # One-shot job that creates the main topic (12 partitions) and the dead-letter topic.
   init-topics:
     image: apache/kafka:3.9.1
@@ -38,3 +62,6 @@ services:
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic records.DLT --partitions 3 --replication-factor 1 &&
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic records
     restart: "no"
+
+volumes:
+  pgdata:

@@ -17,29 +17,36 @@ committed. If the DLT write itself fails, the offset is not committed.
 ## Run
 
 ```bash
-docker compose up -d          # Kafka on localhost:9092; creates topics records (12) + records.DLT
-mvn exec:java -Dexec.args="localhost:9092 50000 2"   # bootstrap, record count, ms of work per record
-docker compose down -v
+docker compose up -d --wait   # Kafka on localhost:9092 (topics records x12 + records.DLT)
+                              # and Postgres on localhost:5432 (mydb, user admin, password "password")
+mvn exec:java -Dexec.args="localhost:9092 0 5"   # bootstrap, record count (0 = whole table), ms of work per record
+docker compose down           # stop; add -v to also delete Kafka data and the Postgres volume
 ```
+
+`SOURCE=memory` uses the in-memory generator instead of Postgres; then the record count sets how many
+records it generates.
 
 ## Postgres source
 
-`PostgresRecordSource` reads `archival.archive_records` in id order, 500 rows at a time. The Kafka key
-is `record_key` and the value is the row as JSON.
-
-By default every run starts from the first row and nothing is written to `archival.source_checkpoint`,
-so runs can be repeated for demos. With `CHECKPOINT=true`, the last published id is saved after each
-batch Kafka acknowledges, and the next run resumes from there.
+On its first start (empty `pgdata` volume), the Compose `postgres` service runs `db/schema.sql` and then
+seeds 500,000 dummy rows into `archival.archive_records`, which can take a minute. `--wait`
+returns once seeding is done. For a different size, start from an empty volume with `SEED_ROWS`:
 
 ```bash
-docker start postgres-db
-db/seed.sh 500000             # creates the schema if needed and adds 500,000 dummy rows (keys continue from the last id)
-docker compose up -d
-SOURCE=postgres PG_PASSWORD=... mvn exec:java -Dexec.args="localhost:9092 0 2"
+docker compose down -v
+SEED_ROWS=50000 docker compose up -d --wait
 ```
 
-`PG_URL` (default `jdbc:postgresql://localhost:5432/mydb`) and `PG_USER` (default `admin`) can be overridden.
-With checkpointing on, to publish everything again: `DELETE FROM archival.source_checkpoint;`
+`db/seed.sh 100000` adds more rows to the running container; keys continue from the last id.
+
+`PostgresRecordSource` reads the table in id order, 500 rows at a time. The Kafka key is `record_key`
+and the value is the row as JSON. By default every run starts from the first row and nothing is written
+to `archival.source_checkpoint`, so runs can be repeated for demos. With `CHECKPOINT=true`, the last
+published id is saved after each batch Kafka acknowledges, and the next run resumes from there. To
+publish everything again: `DELETE FROM archival.source_checkpoint;`
+
+`PG_URL` (default `jdbc:postgresql://localhost:5432/mydb`), `PG_USER` (default `admin`) and
+`PG_PASSWORD` (default `password`) can be overridden.
 
 ## Test
 
