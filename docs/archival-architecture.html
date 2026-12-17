@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Case archival pipeline architecture</title>
-<meta name="claude:search" content="Architecture diagram of a nightly case archival pipeline. A job scheduler opens an off-hours window, one backpressure producer reads eligible cases from PostgreSQL into a 12-partition Kafka topic, and six consumers run the archival steps. Shows the lag feedback loop, the nightly run sequence and the per-case archival steps, like a system design or data-flow diagram.">
+<meta name="claude:search" content="Architecture diagram of a nightly case archival pipeline. A job scheduler opens an off-hours window and a DSS flag can stop the run; one backpressure producer reads eligible cases from PostgreSQL into a 12-partition Kafka topic, and six consumers run the archival steps. Shows the lag feedback loop, the producer's stop and exit rules, the nightly run sequence and the per-case archival steps, like a system design or data-flow diagram.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <style>
@@ -30,6 +30,7 @@ svg .soft{fill:var(--bg);stroke:var(--line);stroke-width:1}
 svg .grp{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:6 5}
 svg .hot{fill:var(--panel);stroke:var(--acc);stroke-width:2}
 svg .ln{fill:none;stroke:currentColor;stroke-width:1.5}
+svg .win{fill:none;stroke:var(--acc);stroke-width:1.5;stroke-dasharray:3 4}
 svg .fb{fill:none;stroke:var(--acc);stroke-width:2;stroke-dasharray:7 5}
 .figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:2px solid var(--ink);margin-top:24px}
 .figs div{padding:14px 12px 14px 0;border-bottom:1px solid var(--line)}
@@ -50,10 +51,10 @@ ul.rules b{display:block}
 <body>
 <main>
 <h1>Case archival pipeline</h1>
-<p class="lead">Each night a scheduled job opens an off-hours window. One producer reads eligible cases from PostgreSQL into Kafka, six consumers archive them, and a lag gate keeps no more than 5,000 cases waiting at any moment.</p>
+<p class="lead">Each night a scheduled job opens an off-hours window. One producer reads eligible cases from PostgreSQL into Kafka only while the window is open and DSS says RUN, six consumers archive them, and a lag gate keeps no more than 5,000 cases waiting. The producer never exits while a case it published is still unarchived.</p>
 
 <figure>
-<svg viewBox="0 0 1300 610" role="img" aria-label="Job scheduler starts and stops one backpressure producer, which reads eligible cases from PostgreSQL in batches of 500 and publishes them to a 12-partition Kafka topic. Six consumers in one group, two partitions each, copy cases to the archive store, mark them archived in PostgreSQL, and send cases that fail four attempts to a dead-letter topic. Consumer lag flows back to the producer's gate.">
+<svg viewBox="0 0 1300 630" role="img" aria-label="Job scheduler starts one backpressure producer when the window opens and closes it at window end; the producer reads a DSS flag before each batch and stops reading on STOP. It which reads eligible cases from PostgreSQL in batches of 500 and publishes them to a 12-partition Kafka topic. Six consumers in one group, two partitions each, copy cases to the archive store, mark them archived in PostgreSQL, and send cases that fail four attempts to a dead-letter topic. Consumer lag flows back to the producer, which exits only once every published case is archived.">
 <defs>
 <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
 <marker id="ara" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="a"/></marker>
@@ -73,20 +74,42 @@ ul.rules b{display:block}
 <text class="m" x="135" y="372">source_checkpoint</text>
 <text class="s" x="135" y="400">eligible cases, id order</text>
 
+<!-- run window around the producer -->
+<rect class="win" x="314" y="182" width="262" height="358" rx="10"/>
+<text class="a" x="445" y="558" style="font-weight:600">runs only inside the window</text>
+
+<!-- DSS -->
+<rect class="box" x="440" y="40" width="180" height="96" rx="6"/>
+<text class="b" x="530" y="72">DSS</text>
+<text class="m" x="530" y="94">archival.producer</text>
+<text class="s" x="530" y="116">RUN or STOP</text>
+
 <!-- producer -->
-<rect class="box" x="330" y="200" width="230" height="220" rx="6"/>
+<rect class="box" x="330" y="200" width="230" height="320" rx="6"/>
 <text class="b" x="445" y="230">Backpressure producer</text>
 <text class="s" x="445" y="250">1 instance, sole writer</text>
-<rect class="hot" x="350" y="272" width="190" height="128" rx="4"/>
-<text class="b a" x="445" y="298">Lag gate</text>
-<text x="445" y="324">send next 500 only if</text>
-<text x="445" y="344">unprocessed + 500 ≤ 5,000</text>
-<text x="445" y="372">once paused, resume</text>
-<text x="445" y="390">below 1,000</text>
+<rect class="hot" x="350" y="266" width="190" height="112" rx="4"/>
+<text class="b a" x="445" y="290">Lag gate</text>
+<text x="445" y="314">send next 500 only if</text>
+<text x="445" y="332">unprocessed + 500 ≤ 5,000</text>
+<text x="445" y="354">once paused, resume</text>
+<text x="445" y="370">below 1,000</text>
+<rect class="soft" x="350" y="390" width="190" height="114" rx="4"/>
+<text class="b" x="445" y="413">Stop reading when</text>
+<text x="445" y="434">window closes</text>
+<text x="445" y="452">DSS says STOP</text>
+<text x="445" y="470">no eligible cases left</text>
+<text class="a" x="445" y="494" style="font-weight:600">exit once lag = 0</text>
 
 <!-- scheduler -> producer -->
-<path class="ln" d="M240,88H445V196" marker-end="url(#ar)"/>
-<text x="342" y="78">start / stop</text>
+<path class="ln" d="M240,88H390V196" marker-end="url(#ar)"/>
+<text x="315" y="66">start at 22:00</text>
+<text x="315" y="80">close at 06:00</text>
+
+<!-- DSS -> producer -->
+<path class="ln" d="M510,136V196" marker-end="url(#ar)"/>
+<text class="s" x="530" y="158" style="text-anchor:start">read before</text>
+<text class="s" x="530" y="174" style="text-anchor:start">each batch</text>
 
 <!-- postgres <-> producer -->
 <path class="ln" d="M240,318H326" marker-end="url(#ar)"/>
@@ -102,12 +125,12 @@ ul.rules b{display:block}
 
 <!-- producer -> topic -->
 <path class="ln" d="M560,300H636" marker-end="url(#ar)"/>
-<text class="s" x="599" y="290">publish</text>
-<text class="s" x="599" y="318">acks=all</text>
+<text class="s" x="608" y="290">publish</text>
+<text class="s" x="610" y="318">acks=all</text>
 
 <!-- lag feedback -->
-<path class="fb" d="M725,490V560H445V424" marker-end="url(#ara)"/>
-<text class="a" x="585" y="582" style="font-weight:600">unprocessed = latest − committed offsets, checked every 2 s while paused</text>
+<path class="fb" d="M725,490V590H600V340H564" marker-end="url(#ara)"/>
+<text class="a" x="790" y="612" style="font-weight:600">unprocessed = latest − committed offsets, checked every 2 s while paused or draining</text>
 
 <!-- consumer group -->
 <rect class="grp" x="880" y="34" width="220" height="530" rx="8"/>
@@ -140,7 +163,7 @@ ul.rules b{display:block}
 <path class="ln" d="M1100,455H1166" marker-end="url(#ar)"/>
 <text class="s" x="1134" y="446">failed</text>
 </svg>
-<figcaption>Cases flow left to right; the dashed red path is the one thing holding the producer back: measured consumer lag. Window times are an example and are set in the scheduler.</figcaption>
+<figcaption>Cases flow left to right. The dotted red frame is the run window: the producer reads only inside it. The dashed red path is consumer lag, which both holds the producer back and tells it when every published case is archived. Window times and the DSS key name are examples.</figcaption>
 </figure>
 
 <div class="figs">
@@ -154,6 +177,10 @@ ul.rules b{display:block}
 
 <h2>One night's run</h2>
 <ol class="steps" id="night"></ol>
+
+<h2>How the producer stops</h2>
+<p class="note" style="margin:0 0 14px">Whatever the reason, the producer stops reading first and exits only once unprocessed is 0: no published case is left unarchived.</p>
+<ol class="steps" id="stops"></ol>
 
 <h2>What each consumer does with a case</h2>
 <ol class="steps" id="case"></ol>
@@ -180,10 +207,19 @@ const night=[
 ['Start','Resume from checkpoint','Producer reads the last published case id from source_checkpoint.'],
 ['Loop','Read, gate, publish','Read 500 eligible cases, wait at the lag gate, publish with acks=all, save the checkpoint.'],
 ['Loop','Consumers archive','Each consumer polls its 2 partitions, archives each case, commits offsets after each poll.'],
-['06:00','Window closes','Producer stops reading; consumers finish the cases already in Kafka and commit.'],
+['Any time','DSS says STOP','Checked before each batch and every 2 s while paused: producer stops reading and drains.'],
+['06:00','Window closes','Producer stops reading, waits until lag is 0, so every published case is archived, then exits.'],
 ['Next night','Pick up where it stopped','Unread cases stay in Postgres; the checkpoint points to the next one.']
 ];
 document.getElementById('night').innerHTML=night.map(([t,h,d])=>`<li><i>${t}</i><b>${h}</b><span>${d}</span></li>`).join('');
+
+const stops=[
+['Done early','All eligible cases archived','Postgres returns no eligible cases and lag reaches 0. Exits before the window ends; next night starts fresh.'],
+['Scheduled','Window closes','Stop reading at window end, drain the cases already in Kafka, exit. Unread cases wait for the next window.'],
+['Operator','DSS set to STOP','Producer reads the flag before every batch and while paused. On STOP it drains and exits; set RUN and rerun to resume from the checkpoint.'],
+['Fail safe','DSS cannot be read','Treated as STOP: the producer stops reading and drains rather than run without the switch.']
+];
+document.getElementById('stops').innerHTML=stops.map(([t,h,d])=>`<li><i>${t}</i><b>${h}</b><span>${d}</span></li>`).join('');
 
 const cs=[
 ['1','Recheck eligibility','Case still closed, retention period passed, no legal hold.'],
@@ -199,7 +235,8 @@ const rules=[
 ['Every step must be repeatable','Delivery is at least once: a rebalance or restart can replay a case, so copy, mark and purge must check before acting.'],
 ['One producer only','The 5,000 limit holds because a single producer is the topic\'s only writer and every batch is acknowledged before the next lag check.'],
 ['Eligibility by status, not only by id','Reading in id order can skip cases that become eligible later; the query should select on status and age, with the checkpoint as a cursor.'],
-['Drain before the window ends','Stop reading early enough that up to 5,000 queued cases can finish before working hours start.'],
+['Draining can run past the window','Up to 5,000 cases can be in flight when reading stops; set the window end that far ahead of working hours.'],
+['A stalled drain must not hang forever','If consumers stop, lag never reaches 0: cap the drain time and alert, rather than let the producer wait into working hours.'],
 ['Watch the consumers','If consumer threads die, lag never drops and the producer waits forever; alert on stalled lag and on dead letter volume.']
 ];
 document.getElementById('rules').innerHTML=rules.map(([h,d])=>`<li><b>${h}</b>${d}</li>`).join('');
