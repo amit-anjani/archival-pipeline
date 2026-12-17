@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Case archival pipeline architecture</title>
+<meta name="claude:search" content="Architecture diagram of a nightly case archival pipeline. A job scheduler opens an off-hours window, one backpressure producer reads eligible cases from PostgreSQL into a 12-partition Kafka topic, and six consumers run the archival steps. Shows the lag feedback loop, the nightly run sequence and the per-case archival steps, like a system design or data-flow diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#161412,#eee9e2);--panel:light-dark(#ffffff,#24211e);--mute:light-dark(#5d5852,#a8a198);--line:light-dark(#c9c4bc,#3b3631);--acc:light-dark(#c8371e,#ff7a5c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:32px clamp(16px,4vw,40px) 64px}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 12px;font-weight:700}
+h2{font-size:24px;line-height:1.15;margin:48px 0 16px}
+p.lead{font-size:18px;max-width:70ch;margin:0 0 24px}
+code{font-family:"JetBrains Mono",monospace;font-size:.88em;overflow-wrap:anywhere}
+figure{margin:0;background:var(--panel);border-radius:6px;padding:clamp(8px,2vw,24px)}
+figcaption{color:var(--mute);font-size:14px;margin-top:12px;max-width:80ch}
+svg{display:block;width:100%;height:auto;color:var(--ink);font-family:"Schibsted Grotesk",system-ui,sans-serif}
+svg text{fill:currentColor;font-size:13px;text-anchor:middle}
+svg .b{font-weight:700;font-size:15px}
+svg .s{font-size:12px;fill:var(--mute)}
+svg .m{font-family:"JetBrains Mono",monospace;font-size:12px}
+svg .a{fill:var(--acc)}
+svg .box{fill:var(--panel);stroke:currentColor;stroke-width:1.5}
+svg .soft{fill:var(--bg);stroke:var(--line);stroke-width:1}
+svg .grp{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:6 5}
+svg .hot{fill:var(--panel);stroke:var(--acc);stroke-width:2}
+svg .ln{fill:none;stroke:currentColor;stroke-width:1.5}
+svg .fb{fill:none;stroke:var(--acc);stroke-width:2;stroke-dasharray:7 5}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border-top:2px solid var(--ink);margin-top:24px}
+.figs div{padding:14px 12px 14px 0;border-bottom:1px solid var(--line)}
+.figs b{display:block;font-size:34px;line-height:1.1}
+.figs span{font-size:14px;color:var(--mute)}
+.figs .hl b{color:var(--acc)}
+ol.steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:2px;background:var(--line);border:2px solid var(--line)}
+ol.steps li{background:var(--panel);padding:16px}
+ol.steps b{display:block;font-size:17px;margin-bottom:4px}
+ol.steps i{font-style:normal;color:var(--acc);font-weight:700;font-size:14px;display:block;margin-bottom:6px}
+ol.steps span{font-size:15px;color:var(--mute)}
+.note{font-size:14px;color:var(--mute);margin:10px 0 0}
+ul.rules{margin:0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:0 32px}
+ul.rules li{padding:12px 0;border-top:1px solid var(--line)}
+ul.rules b{display:block}
+</style>
+</head>
+<body>
+<main>
+<h1>Case archival pipeline</h1>
+<p class="lead">Each night a scheduled job opens an off-hours window. One producer reads eligible cases from PostgreSQL into Kafka, six consumers archive them, and a lag gate keeps no more than 5,000 cases waiting at any moment.</p>
+
+<figure>
+<svg viewBox="0 0 1300 610" role="img" aria-label="Job scheduler starts and stops one backpressure producer, which reads eligible cases from PostgreSQL in batches of 500 and publishes them to a 12-partition Kafka topic. Six consumers in one group, two partitions each, copy cases to the archive store, mark them archived in PostgreSQL, and send cases that fail four attempts to a dead-letter topic. Consumer lag flows back to the producer's gate.">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
+<marker id="ara" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="a"/></marker>
+</defs>
+
+<!-- scheduler -->
+<rect class="box" x="30" y="40" width="210" height="96" rx="6"/>
+<text class="b" x="135" y="74">Job scheduler</text>
+<text x="135" y="96">nightly trigger</text>
+<text class="s" x="135" y="116">window 22:00–06:00</text>
+
+<!-- postgres -->
+<path class="box" d="M30,280v150a105,16 0 0 0 210,0v-150"/>
+<ellipse class="box" cx="135" cy="280" rx="105" ry="16"/>
+<text class="b" x="135" y="324">PostgreSQL</text>
+<text class="m" x="135" y="350">archive_records</text>
+<text class="m" x="135" y="372">source_checkpoint</text>
+<text class="s" x="135" y="400">eligible cases, id order</text>
+
+<!-- producer -->
+<rect class="box" x="330" y="200" width="230" height="220" rx="6"/>
+<text class="b" x="445" y="230">Backpressure producer</text>
+<text class="s" x="445" y="250">1 instance, sole writer</text>
+<rect class="hot" x="350" y="272" width="190" height="128" rx="4"/>
+<text class="b a" x="445" y="298">Lag gate</text>
+<text x="445" y="324">send next 500 only if</text>
+<text x="445" y="344">unprocessed + 500 ≤ 5,000</text>
+<text x="445" y="372">once paused, resume</text>
+<text x="445" y="390">below 1,000</text>
+
+<!-- scheduler -> producer -->
+<path class="ln" d="M240,88H445V196" marker-end="url(#ar)"/>
+<text x="342" y="78">start / stop</text>
+
+<!-- postgres <-> producer -->
+<path class="ln" d="M240,318H326" marker-end="url(#ar)"/>
+<text class="s" x="284" y="309">read 500</text>
+<path class="ln" d="M330,382H244" marker-end="url(#ar)"/>
+<text class="s" x="286" y="373">checkpoint</text>
+
+<!-- kafka topic -->
+<rect class="box" x="640" y="140" width="170" height="350" rx="6"/>
+<text class="b" x="725" y="168">Kafka topic</text>
+<text class="m" x="725" y="188">records</text>
+<g id="parts"></g>
+
+<!-- producer -> topic -->
+<path class="ln" d="M560,300H636" marker-end="url(#ar)"/>
+<text class="s" x="599" y="290">publish</text>
+<text class="s" x="599" y="318">acks=all</text>
+
+<!-- lag feedback -->
+<path class="fb" d="M725,490V560H445V424" marker-end="url(#ara)"/>
+<text class="a" x="585" y="582" style="font-weight:600">unprocessed = latest − committed offsets, checked every 2 s while paused</text>
+
+<!-- consumer group -->
+<rect class="grp" x="880" y="34" width="220" height="530" rx="8"/>
+<text class="s" x="990" y="58">one consumer group</text>
+<g id="cons"></g>
+
+<!-- topic -> consumers -->
+<path class="ln" d="M810,300H876" marker-end="url(#ar)"/>
+<text class="s" x="843" y="290">poll</text>
+<text class="s" x="843" y="318">commit</text>
+
+<!-- targets -->
+<rect class="box" x="1170" y="80" width="115" height="110" rx="6"/>
+<text class="b" x="1227" y="118">Archive</text>
+<text class="b" x="1227" y="138">store</text>
+<text class="s" x="1227" y="164">case + files</text>
+<rect class="box" x="1170" y="235" width="115" height="110" rx="6"/>
+<text class="b" x="1227" y="274">PostgreSQL</text>
+<text class="s" x="1227" y="298">mark archived,</text>
+<text class="s" x="1227" y="316">purge hot rows</text>
+<rect class="hot" x="1170" y="400" width="115" height="110" rx="6"/>
+<text class="b a" x="1227" y="440">Dead letter</text>
+<text class="m" x="1227" y="462">records.DLT</text>
+<text class="s" x="1227" y="488">after 4 attempts</text>
+
+<path class="ln" d="M1100,135H1166" marker-end="url(#ar)"/>
+<text class="s" x="1134" y="126">copy</text>
+<path class="ln" d="M1100,290H1166" marker-end="url(#ar)"/>
+<text class="s" x="1134" y="281">update</text>
+<path class="ln" d="M1100,455H1166" marker-end="url(#ar)"/>
+<text class="s" x="1134" y="446">failed</text>
+</svg>
+<figcaption>Cases flow left to right; the dashed red path is the one thing holding the producer back: measured consumer lag. Window times are an example and are set in the scheduler.</figcaption>
+</figure>
+
+<div class="figs">
+<div><b>1</b><span>producer, the topic's only writer</span></div>
+<div><b>12</b><span>partitions, 2 per consumer</span></div>
+<div><b>6</b><span>consumers in one group</span></div>
+<div class="hl"><b>5,000</b><span>most cases waiting at once</span></div>
+<div><b>500</b><span>cases per read and publish</span></div>
+<div><b>4</b><span>attempts per case, then dead letter</span></div>
+</div>
+
+<h2>One night's run</h2>
+<ol class="steps" id="night"></ol>
+
+<h2>What each consumer does with a case</h2>
+<ol class="steps" id="case"></ol>
+<p class="note">Proposed steps: the current code simulates this work with a fixed delay per record. Any failing step retries the whole case (1 attempt + 3 retries, 100 ms apart) before it goes to the dead letter topic.</p>
+
+<h2>Rules the design depends on</h2>
+<ul class="rules" id="rules"></ul>
+</main>
+
+<script>
+{
+const NS='http://www.w3.org/2000/svg';
+const parts=document.getElementById('parts');
+let s='';
+for(let i=0;i<12;i++){const y=204+i*23;s+=`<rect class="soft" x="660" y="${y}" width="130" height="17" rx="2"/><text class="s" x="725" y="${y+13}" style="font-size:11px">partition ${i}</text>`}
+parts.innerHTML=s;
+const cons=document.getElementById('cons');
+s='';
+for(let i=0;i<6;i++){const y=76+i*80;s+=`<rect class="box" x="900" y="${y}" width="180" height="64" rx="5"/><text class="b" x="990" y="${y+28}">Consumer ${i+1}</text><text class="s" x="990" y="${y+48}">partitions ${i*2}, ${i*2+1}</text>`}
+cons.innerHTML=s;
+
+const night=[
+['22:00','Scheduler starts the job','Preflight checks Kafka is reachable and both topics exist with the right partition counts.'],
+['Start','Resume from checkpoint','Producer reads the last published case id from source_checkpoint.'],
+['Loop','Read, gate, publish','Read 500 eligible cases, wait at the lag gate, publish with acks=all, save the checkpoint.'],
+['Loop','Consumers archive','Each consumer polls its 2 partitions, archives each case, commits offsets after each poll.'],
+['06:00','Window closes','Producer stops reading; consumers finish the cases already in Kafka and commit.'],
+['Next night','Pick up where it stopped','Unread cases stay in Postgres; the checkpoint points to the next one.']
+];
+document.getElementById('night').innerHTML=night.map(([t,h,d])=>`<li><i>${t}</i><b>${h}</b><span>${d}</span></li>`).join('');
+
+const cs=[
+['1','Recheck eligibility','Case still closed, retention period passed, no legal hold.'],
+['2','Copy to archive store','Case record, history and attachments, keyed by case id.'],
+['3','Verify the copy','Compare checksums and counts before touching the source.'],
+['4','Mark archived','Set the case status in PostgreSQL; safe to repeat for the same id.'],
+['5','Purge hot data','Remove archived rows and files from the working tables.'],
+['6','Write audit entry','Who, when, where it went, checksum.']
+];
+document.getElementById('case').innerHTML=cs.map(([n,h,d])=>`<li><i>Step ${n}</i><b>${h}</b><span>${d}</span></li>`).join('');
+
+const rules=[
+['Every step must be repeatable','Delivery is at least once: a rebalance or restart can replay a case, so copy, mark and purge must check before acting.'],
+['One producer only','The 5,000 limit holds because a single producer is the topic\'s only writer and every batch is acknowledged before the next lag check.'],
+['Eligibility by status, not only by id','Reading in id order can skip cases that become eligible later; the query should select on status and age, with the checkpoint as a cursor.'],
+['Drain before the window ends','Stop reading early enough that up to 5,000 queued cases can finish before working hours start.'],
+['Watch the consumers','If consumer threads die, lag never drops and the producer waits forever; alert on stalled lag and on dead letter volume.']
+];
+document.getElementById('rules').innerHTML=rules.map(([h,d])=>`<li><b>${h}</b>${d}</li>`).join('');
+}
+</script>
+</body>
+</html>
