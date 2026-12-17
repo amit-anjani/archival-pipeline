@@ -29,7 +29,7 @@ records it generates.
 ## Postgres source
 
 On its first start (empty `pgdata` volume), the Compose `postgres` service runs `db/schema.sql` and then
-seeds 500,000 dummy rows into `archival.archive_records`, which can take a minute. `--wait`
+seeds 500,000 dummy rows into `archival.archive_records`, which takes a few seconds. `--wait`
 returns once seeding is done. For a different size, start from an empty volume with `SEED_ROWS`:
 
 ```bash
